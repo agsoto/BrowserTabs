@@ -17,10 +17,10 @@ dotnet add package BrowserTabs
 
 ## Features
 
-- Enumerate all open tabs across multiple Chromium-based and Firefox-based browsers.
-- Retrieve tab title, URL, active status, tab index, and browser name.
-- Activate (bring to foreground) or close browser tabs programmatically.
-- Supports multi-window scenarios (pop-outs, incognito, etc.).
+- Retrieve open tabs across Chromium-based and Firefox-based browsers.
+- Get core tab info: title, owning browser process name, minimized state, and window handle.
+- Activate (bring to foreground) or close tabs.
+- Works across multiple windows and profiles (normal/incognito, pop-outs).
 
 ## Usage
 
