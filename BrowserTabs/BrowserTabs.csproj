@@ -10,17 +10,17 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <PackageVersion>0.1.3</PackageVersion>
-    <AssemblyVersion>0.1.3</AssemblyVersion>
-    <InformationalVersion>0.1.3</InformationalVersion>
+    <PackageVersion>0.2.0</PackageVersion>
+    <AssemblyVersion>0.2.0</AssemblyVersion>
+    <InformationalVersion>0.2.0</InformationalVersion>
     <PackageId>BrowserTabs</PackageId>
     <Authors>Jeremy Wu</Authors>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <CopyRight>Jeremy Wu</CopyRight>
     <RepositoryUrl>https://github.com/jjw24/BrowserTabs</RepositoryUrl>
     <PackageProjectUrl>https://github.com/jjw24/BrowserTabs</PackageProjectUrl>
-    <PackageDescription>Library for retrieving all opened browser tabs in Chromium-based browsers</PackageDescription>
-    <PackageTags>browsertabs; browser; chromium; browser-tabs; tabs</PackageTags>
+    <PackageDescription>Library for retrieving all opened browser tabs in Chromium-based and Firefox-based browsers</PackageDescription>
+    <PackageTags>browsertabs; browser; chromium; browser-tabs; tabs; firefox</PackageTags>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <TargetFramework>net7.0-windows</TargetFramework>
