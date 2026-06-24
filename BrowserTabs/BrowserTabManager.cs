@@ -55,33 +55,21 @@ namespace BrowserTabs
 
                         try
                         {
-                            var process = Process.GetProcessById(window.processId);
-                            var mainWindow = AutomationElement.FromHandle(window.hwnd);
-                            if (mainWindow is null)
-                                return;
-
-                            var tabs = new List<BrowserTab>();
-                            if (window.browserTypeName == ChromiumName)
-                            {
-                                tabs = !IsWindowMinimized(window.hwnd)
-                                        ? GetTabsFromWindow(mainWindow, process, cancellationToken)
-                                        : GetTabsFromWindowMinimized(mainWindow, process, window.hwnd, cancellationToken);
-                            }
-                            else if (window.browserTypeName == FirefoxName)
-                            {
-                                tabs = GetFirefoxTabsFromWindow(mainWindow, process, cancellationToken);
-                            }
+                            var tabs = GetTabsForWindow(window.hwnd, window.processId, window.browserTypeName, cancellationToken);
 
                             for (int i = 0; i < tabs.Count; i++)
                             {
                                 cancellationToken.ThrowIfCancellationRequested();
-
                                 tabBag.Add(tabs[i]);
                             }
                         }
                         catch (ArgumentException)
                         {
                             // Process might have exited, ignore
+                        }
+                        catch (COMException)
+                        {
+                            // Some windows reject UI Automation handles, ignore and continue.
                         }
                     });
             }
@@ -126,25 +114,21 @@ namespace BrowserTabs
 
                         try
                         {
-                            var process = Process.GetProcessById(window.processId);
-                            var mainWindow = AutomationElement.FromHandle(window.hwnd);
-                            if (mainWindow is null)
-                                return;
-
-                            var tabs = !IsWindowMinimized(window.hwnd)
-                                ? GetTabsFromWindow(mainWindow, process, cancellationToken)
-                                : GetTabsFromWindowMinimized(mainWindow, process, window.hwnd, cancellationToken);
+                            var tabs = GetTabsForWindow(window.hwnd, window.processId, ChromiumName, cancellationToken);
 
                             for (int i = 0; i < tabs.Count; i++)
                             {
                                 cancellationToken.ThrowIfCancellationRequested();
-
                                 tabBag.Add(tabs[i]);
                             }
                         }
                         catch (ArgumentException)
                         {
                             // Process might have exited, ignore
+                        }
+                        catch (COMException)
+                        {
+                            // Some windows reject UI Automation handles, ignore and continue.
                         }
                     });
             }
@@ -189,23 +173,21 @@ namespace BrowserTabs
 
                         try
                         {
-                            var process = Process.GetProcessById(window.processId);
-                            var mainWindow = AutomationElement.FromHandle(window.hwnd);
-                            if (mainWindow is null)
-                                return;
-
-                            var tabs = GetFirefoxTabsFromWindow(mainWindow, process, cancellationToken);
+                            var tabs = GetTabsForWindow(window.hwnd, window.processId, FirefoxName, cancellationToken);
 
                             for (int i = 0; i < tabs.Count; i++)
                             {
                                 cancellationToken.ThrowIfCancellationRequested();
-
                                 tabBag.Add(tabs[i]);
                             }
                         }
                         catch (ArgumentException)
                         {
                             // Process might have exited, ignore
+                        }
+                        catch (COMException)
+                        {
+                            // Some windows reject UI Automation handles, ignore and continue.
                         }
                     });
             }
@@ -237,46 +219,21 @@ namespace BrowserTabs
                 if (cancellationToken.IsCancellationRequested)
                     return new List<BrowserTab>();
 
-                var tabCondition =
-                    new OrCondition(
-                        new PropertyCondition(AutomationElement.ClassNameProperty, "EdgeTab"), // Microsoft Edge
-                        new PropertyCondition(AutomationElement.ClassNameProperty, "Tab") // Chrome, Brave, Vivaldi, Opera, Chromium
-                );
-
-                AutomationElementCollection tabElements = mainWindow.FindAll(TreeScope.Descendants, tabCondition);
-
-                int count = tabElements.Count;
+                var tabElements = FindChromiumTabElements(mainWindow);
+                int count = tabElements.Length;
                 if (count > 0)
                 {
                     if (cancellationToken.IsCancellationRequested)
                         return new List<BrowserTab>();
 
-                    // Use partitioner for better parallelism
-                    var rangePartitioner = Partitioner.Create(0, count);
-                    var tabList = new BrowserTab[count];
-
-                    Parallel.ForEach(rangePartitioner, new ParallelOptions { CancellationToken = cancellationToken }, range =>
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-
-                        for (int i = range.Item1; i < range.Item2; i++)
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-
-                            var tabElement = tabElements[i];
-                            var tab = CreateTabFromElement(tabElement, process, i);
-                            if (tab != null)
-                                tabList[i] = tab;
-                        }
-                    });
-
-                    // Add non-null tabs to result
                     for (int i = 0; i < count; i++)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
 
-                        if (tabList[i] != null)
-                            tabs.Add(tabList[i]);
+                        var tabElement = tabElements[i];
+                        var tab = CreateTabFromElement(tabElement, process, i);
+                        if (tab != null)
+                            tabs.Add(tab);
                     }
                 }
             }
@@ -342,6 +299,108 @@ namespace BrowserTabs
         }
 
         /// <summary>
+        /// Retrieves tabs for a single browser window while keeping UI Automation work on an STA thread.
+        /// </summary>
+        /// <param name="hwnd">Window handle.</param>
+        /// <param name="processId">Owning process ID.</param>
+        /// <param name="browserTypeName">Browser type name.</param>
+        /// <param name="cancellationToken">Token to cancel the operation.</param>
+        /// <returns>Tabs found for the window.</returns>
+        private static List<BrowserTab> GetTabsForWindow(IntPtr hwnd, int processId, string browserTypeName, CancellationToken cancellationToken)
+        {
+            return ExecuteOnStaThread(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var process = Process.GetProcessById(processId);
+                var mainWindow = AutomationElement.FromHandle(hwnd);
+                if (mainWindow is null)
+                    return new List<BrowserTab>();
+
+                if (browserTypeName == FirefoxName)
+                    return GetFirefoxTabsFromWindow(mainWindow, process, cancellationToken);
+
+                return !IsWindowMinimized(hwnd)
+                    ? GetTabsFromWindow(mainWindow, process, cancellationToken)
+                    : GetTabsFromWindowMinimized(mainWindow, process, hwnd, cancellationToken);
+            }, cancellationToken);
+        }
+
+        /// <summary>
+        /// Executes UI Automation code on an STA thread to avoid COM apartment issues.
+        /// </summary>
+        /// <typeparam name="T">Return type.</typeparam>
+        /// <param name="action">Action to execute.</param>
+        /// <param name="cancellationToken">Token to cancel the operation.</param>
+        /// <returns>Result of the action.</returns>
+        private static T ExecuteOnStaThread<T>(Func<T> action, CancellationToken cancellationToken)
+        {
+            Exception? capturedException = null;
+            T result = default!;
+            using var completed = new ManualResetEventSlim();
+
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    result = action();
+                }
+                catch (Exception ex)
+                {
+                    capturedException = ex;
+                }
+                finally
+                {
+                    completed.Set();
+                }
+            });
+
+            thread.IsBackground = true;
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+
+            completed.Wait(cancellationToken);
+
+            if (capturedException != null)
+                throw capturedException;
+
+            return result;
+        }
+
+        /// <summary>
+        /// Finds Chromium tab items using progressively broader UI Automation selectors.
+        /// </summary>
+        /// <param name="mainWindow">AutomationElement representing the browser window.</param>
+        /// <returns>Array of tab AutomationElements.</returns>
+        private static AutomationElement[] FindChromiumTabElements(AutomationElement mainWindow)
+        {
+            var tabCondition = new OrCondition(
+                new PropertyCondition(AutomationElement.ClassNameProperty, "EdgeTab"), // Microsoft Edge
+                new PropertyCondition(AutomationElement.ClassNameProperty, "Tab") // Chrome, some Chromium builds
+            );
+
+            var tabElements = mainWindow.FindAll(TreeScope.Descendants, tabCondition);
+            if (tabElements.Count > 0)
+                return tabElements.Cast<AutomationElement>().ToArray();
+
+            var tabControlCondition = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Tab);
+            var tabControls = mainWindow.FindAll(TreeScope.Descendants, tabControlCondition);
+            foreach (AutomationElement tabControl in tabControls)
+            {
+                var tabItems = tabControl.FindAll(
+                    TreeScope.Children,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+                if (tabItems.Count > 0)
+                    return tabItems.Cast<AutomationElement>().ToArray();
+            }
+
+            var descendantTabItems = mainWindow.FindAll(
+                TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+            return descendantTabItems.Cast<AutomationElement>().ToArray();
+        }
+
+        /// <summary>
         /// Retrieves all tabs from a minimized browser window, specifically handling Edge's minimized tabs.
         /// This is currently unable to retrieve tabs from minimized windows in Chrome, and possibly other browsers like Brave, etc.
         /// </summary>
@@ -371,37 +430,41 @@ namespace BrowserTabs
                 if (cancellationToken.IsCancellationRequested)
                     return new List<BrowserTab>();
 
-                Parallel.ForEach(matchedElements.Cast<AutomationElement>(), new ParallelOptions { CancellationToken = cancellationToken }, element =>
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    var stack = new Stack<AutomationElement>();
-                    stack.Push(element);
-
-                    while (stack.Count > 0)
+                var elementsArray = matchedElements.Cast<AutomationElement>().ToArray();
+                Parallel.ForEach(
+                    elementsArray,
+                    new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount, CancellationToken = cancellationToken },
+                    element =>
                     {
                         cancellationToken.ThrowIfCancellationRequested();
 
-                        var current = stack.Pop();
-                        // Only check children, not all descendants, for performance
-                        var child = TreeWalker.RawViewWalker.GetFirstChild(current);
-                        while (child != null)
+                        var stack = new Stack<AutomationElement>();
+                        stack.Push(element);
+
+                        while (stack.Count > 0)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
 
-                            // Check if an Edge tab item
-                            if (child.Current.ClassName == "EdgeTab" &&
-                                child.Current.ControlType == ControlType.TabItem)
+                            var current = stack.Pop();
+                            // Only check children, not all descendants, for performance
+                            var child = TreeWalker.RawViewWalker.GetFirstChild(current);
+                            while (child != null)
                             {
-                                var tab = CreateTabFromElement(child, process, 0, hwnd, isTabMinimized: true);
-                                if (tab != null)
-                                    tabBag.Add(tab);
+                                cancellationToken.ThrowIfCancellationRequested();
+
+                                // Check if an Edge tab item
+                                if (child.Current.ClassName == "EdgeTab" &&
+                                    child.Current.ControlType == ControlType.TabItem)
+                                {
+                                    var tab = CreateTabFromElement(child, process, 0, hwnd, isTabMinimized: true);
+                                    if (tab != null)
+                                        tabBag.Add(tab);
+                                }
+                                stack.Push(child);
+                                child = TreeWalker.RawViewWalker.GetNextSibling(child);
                             }
-                            stack.Push(child);
-                            child = TreeWalker.RawViewWalker.GetNextSibling(child);
                         }
-                    }
-                });
+                    });
             }
             catch (ElementNotAvailableException ex)
             {
