@@ -19,6 +19,8 @@ namespace BrowserTabs
 
         private const string FirefoxName = "firefox";
 
+        private const string ExplorerName = "explorer";
+
         private static readonly HashSet<string> ChromiumProcessNames = new(
             new[] { "msedge", "chrome", "brave", "vivaldi", "opera", ChromiumName },
             StringComparer.OrdinalIgnoreCase);
@@ -28,7 +30,7 @@ namespace BrowserTabs
             StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
-        /// Retrieves open tabs from all Chromium-based and Firefox-based browser windows,
+        /// Retrieves open tabs from all Chromium-based, Firefox-based, and File Explorer windows,
         /// </summary>
         /// <param name="cancellationToken">Token to cancel the operation.</param>
         /// <returns>List of BrowserTab objects representing each open tab.</returns>
@@ -42,12 +44,14 @@ namespace BrowserTabs
                     return new List<BrowserTab>();
 
                 var browserWindows = GetAllBrowserWindows(cancellationToken);
+                var explorerWindows = GetAllExplorerWindows(cancellationToken);
+                var allWindows = browserWindows.Concat(explorerWindows).ToList();
 
                 if (cancellationToken.IsCancellationRequested)
                     return new List<BrowserTab>();
 
                 Parallel.ForEach(
-                    browserWindows,
+                    allWindows,
                     new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount, CancellationToken = cancellationToken },
                     window =>
                     {
@@ -80,6 +84,64 @@ namespace BrowserTabs
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"Error getting Chromium tabs: {ex}");
+            }
+
+            return new List<BrowserTab>(tabBag);
+        }
+
+        /// <summary>
+        /// Retrieves open tabs from all File Explorer windows.
+        /// </summary>
+        /// <param name="cancellationToken">Token to cancel the operation.</param>
+        /// <returns>List of BrowserTab objects representing each open tab.</returns>
+        public static List<BrowserTab> GetAllExplorerTabs(CancellationToken cancellationToken = default)
+        {
+            var tabBag = new ConcurrentBag<BrowserTab>();
+
+            try
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    return new List<BrowserTab>();
+
+                var explorerWindows = GetAllExplorerWindows(cancellationToken);
+
+                if (cancellationToken.IsCancellationRequested)
+                    return new List<BrowserTab>();
+
+                Parallel.ForEach(
+                    explorerWindows,
+                    new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount, CancellationToken = cancellationToken },
+                    window =>
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        try
+                        {
+                            var tabs = GetTabsForWindow(window.hwnd, window.processId, ExplorerName, cancellationToken);
+
+                            for (int i = 0; i < tabs.Count; i++)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                tabBag.Add(tabs[i]);
+                            }
+                        }
+                        catch (ArgumentException)
+                        {
+                            // Process might have exited, ignore
+                        }
+                        catch (COMException)
+                        {
+                            // Some windows reject UI Automation handles, ignore and continue.
+                        }
+                    });
+            }
+            catch (OperationCanceledException)
+            {
+                return new List<BrowserTab>();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Error getting Explorer tabs: {ex}");
             }
 
             return new List<BrowserTab>(tabBag);
@@ -250,6 +312,55 @@ namespace BrowserTabs
         }
 
         /// <summary>
+        /// Retrieves all tabs from a specific File Explorer window.
+        /// </summary>
+        /// <param name="mainWindow">AutomationElement representing the window.</param>
+        /// <param name="process">Process object for Explorer.</param>
+        /// <param name="cancellationToken">Token to cancel the operation.</param>
+        /// <returns>List of BrowserTab objects found in the window.</returns>
+        private static List<BrowserTab> GetExplorerTabsFromWindow(AutomationElement mainWindow, Process process, CancellationToken cancellationToken)
+        {
+            var tabs = new List<BrowserTab>();
+            try
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    return new List<BrowserTab>();
+
+                var tabElement = mainWindow.FindFirst(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Tab));
+
+                if (tabElement == null)
+                    return tabs;
+
+                if (cancellationToken.IsCancellationRequested)
+                    return new List<BrowserTab>();
+
+                var tabItems = tabElement.FindAll(
+                    TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+
+                for (int i = 0; i < tabItems.Count; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    var tab = CreateTabFromElement(tabItems[i], process, i);
+                    if (tab != null)
+                        tabs.Add(tab);
+                }
+            }
+            catch (ElementNotAvailableException ex)
+            {
+                Console.Error.WriteLine($"Element not available: {ex}");
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Error getting Explorer tabs from window: {ex}");
+            }
+
+            return tabs;
+        }
+
+        /// <summary>
         /// Retrieves all tabs from Firefox browser window.
         /// </summary>
         /// <param name="mainWindow">AutomationElement representing the browser window.</param>
@@ -316,6 +427,9 @@ namespace BrowserTabs
                 var mainWindow = AutomationElement.FromHandle(hwnd);
                 if (mainWindow is null)
                     return new List<BrowserTab>();
+
+                if (browserTypeName == ExplorerName)
+                    return GetExplorerTabsFromWindow(mainWindow, process, cancellationToken);
 
                 if (browserTypeName == FirefoxName)
                     return GetFirefoxTabsFromWindow(mainWindow, process, cancellationToken);
@@ -581,6 +695,65 @@ namespace BrowserTabs
                 });
 
             return new List<(IntPtr, int, string)>(browserWindows);
+        }
+
+        /// <summary>
+        /// Finds all top-level File Explorer windows on the system.
+        /// </summary>
+        /// <param name="cancellationToken">Token to cancel the operation.</param>
+        /// <returns>List of tuples containing window handle and process ID.</returns>
+        private static List<(IntPtr hwnd, int processId, string browserTypeName)> GetAllExplorerWindows(CancellationToken cancellationToken)
+        {
+            var explorerWindows = new ConcurrentBag<(IntPtr, int, string)>();
+            var windowHandles = new List<(IntPtr hwnd, uint pid)>();
+
+            if (cancellationToken.IsCancellationRequested)
+                return new List<(IntPtr, int, string)>();
+
+            Task.Run(() =>
+            {
+                NativeMethods.EnumWindows((hwnd, lParam) =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    uint pid;
+                    NativeMethods.GetWindowThreadProcessId(hwnd, out pid);
+                    windowHandles.Add((hwnd, pid));
+
+                    return true;
+
+                }, IntPtr.Zero);
+            }, cancellationToken).Wait(cancellationToken);
+
+            if (cancellationToken.IsCancellationRequested)
+                return new List<(IntPtr, int, string)>();
+
+            Parallel.ForEach(
+                windowHandles,
+                new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount, CancellationToken = cancellationToken },
+                window =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    try
+                    {
+                        var process = Process.GetProcessById((int)window.pid);
+                        if (process.ProcessName.Equals(ExplorerName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            int length = NativeMethods.GetWindowTextLength(window.hwnd);
+                            if (length > 0)
+                            {
+                                explorerWindows.Add((window.hwnd, (int)window.pid, ExplorerName));
+                            }
+                        }
+                    }
+                    catch (ArgumentException)
+                    {
+                        // Process might have exited, ignore
+                    }
+                });
+
+            return new List<(IntPtr, int, string)>(explorerWindows);
         }
 
         /// <summary>
